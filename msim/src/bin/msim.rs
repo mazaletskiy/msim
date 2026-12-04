@@ -235,6 +235,15 @@ fn costs(cfg: &Cfg, pump_fee: f64) -> Costs {
     Costs { pump_fee, entry_tx: cfg.entry_fee + cfg.entry_tx_fee, exit_tx: 0.000105 }
 }
 
+/// Свои запуски + скачанные, по одной записи на mint (первая встреченная): скачанные окна слотов могут перекрываться,
+/// и один запуск оказывается в файле дважды — бэктест не должен считать его дважды.
+fn merge_launches(mut base: Vec<Value>, extra: Vec<Value>) -> Vec<Value> {
+    let mut known: HashSet<String> = HashSet::new();
+    base.retain(|l| known.insert(l["mint"].as_str().unwrap_or("").to_string()));
+    base.extend(extra.into_iter().filter(|l| known.insert(l["mint"].as_str().unwrap_or("").to_string())));
+    base
+}
+
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
 }
@@ -906,9 +915,8 @@ fn bt_collect(cfg: &Cfg, weights: &[f64; 7], team_creators: &HashSet<String>, te
     let mut fr = read_jsonl(&r.join("data/g2/creator_funders.jsonl")).unwrap_or_default();
     fr.extend(read_jsonl(&r.join("data/g2/fetched/funders.jsonl")).unwrap_or_default());
     let funders: HashMap<String, Option<String>> = fr.iter().filter(|f| f["history_complete"].as_bool().unwrap_or(true)).map(|f| (f["creator"].as_str().unwrap_or("").to_string(), f["funder"].as_str().map(String::from))).collect();
-    let mut launches = read_jsonl(&r.join("data/g2/launches.jsonl")).unwrap_or_default(); // нет файла — данных ещё нет (--mode fetch)
-    let known: HashSet<String> = launches.iter().filter_map(|l| l["mint"].as_str().map(String::from)).collect();
-    launches.extend(read_jsonl(&r.join("data/g2/fetched/launches.jsonl")).unwrap_or_default().into_iter().filter(|l| !known.contains(l["mint"].as_str().unwrap_or(""))));
+    // нет файла — данных ещё нет (--mode fetch); по одной записи на mint
+    let launches = merge_launches(read_jsonl(&r.join("data/g2/launches.jsonl")).unwrap_or_default(), read_jsonl(&r.join("data/g2/fetched/launches.jsonl")).unwrap_or_default());
     let windows = read_jsonl(&r.join("data/g2/fetched/windows.jsonl")).unwrap_or_default();
     // создатель из события (получатель комиссии) — если известен: data/g2/creators/*.jsonl {mint, creator}
     let mut ev_creator: HashMap<String, String> = HashMap::new();
@@ -1999,11 +2007,12 @@ fn fetch(cfg: &Cfg, team_creators: &HashSet<String>, team_funders: &HashSet<Stri
     calls = calls_ctr.load(std::sync::atomic::Ordering::Relaxed);
     let mut wins = read_jsonl(&dir.join("windows.jsonl")).unwrap_or_default();
     let mut launches = read_jsonl(&dir.join("launches.jsonl")).unwrap_or_default();
-    let known: HashSet<String> = launches.iter().filter_map(|l| l["mint"].as_str().map(String::from)).collect();
+    // окна слотов могут перекрываться: каждый mint — один раз (и среди уже скачанных, и среди новых)
+    let mut known: HashSet<String> = launches.iter().filter_map(|l| l["mint"].as_str().map(String::from)).collect();
     let mut new_l: Vec<Value> = Vec::new();
     for (w, ls) in rows {
         wins.push(w);
-        new_l.extend(ls.into_iter().filter(|l| !known.contains(l["mint"].as_str().unwrap_or(""))));
+        new_l.extend(ls.into_iter().filter(|l| known.insert(l["mint"].as_str().unwrap_or("").to_string())));
     }
     let n_all = new_l.len();
     // 2) кандидаты и источники денег создателей
@@ -2074,6 +2083,16 @@ fn fetch(cfg: &Cfg, team_creators: &HashSet<String>, team_funders: &HashSet<Stri
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn merge_launches_keeps_one_record_per_mint() {
+        let base = vec![json!({"mint": "a", "v": 1}), json!({"mint": "a", "v": 2}), json!({"mint": "b"})];
+        let extra = vec![json!({"mint": "c"}), json!({"mint": "a", "v": 3}), json!({"mint": "c"})];
+        let m = super::merge_launches(base, extra);
+        let mints: Vec<&str> = m.iter().map(|l| l["mint"].as_str().unwrap()).collect();
+        assert_eq!(mints, ["a", "b", "c"]);
+        assert_eq!(m[0]["v"], 1);
+    }
+
     use super::*;
     use msim::sim::Curve;
 

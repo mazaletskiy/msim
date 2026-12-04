@@ -1,0 +1,213 @@
+# msim — how to use it
+
+Step-by-step guide: build, modes, flags, which run checks which number of the spec, and how to read the output.
+The full flag reference is in [`README.md`](../README.md). msim replays real Pump.fun trade tapes with our buy
+inserted at a chosen place and computes the result by the bonding-curve formula. It never sends real transactions.
+
+## 1. Build and data
+
+```bash
+git clone git@github.com:mazaletskiy/msim.git && cd msim/msim
+cargo build --release                                           # → ./target/release/msim
+cargo test --release --lib && cargo test --release --bin msim   # curve formulas, exits, horizon, Mayhem, policy branches, switches
+mkdir -p ../runs                                                # folder for run results
+```
+
+- Run `msim` from `msim/msim` (configs are in `configs/…`).
+- `--watchlist` and `--fail-sigs` paths are **relative to the repository root** (`data/g2/…`); `--out`, `--summary-out`
+  and `--live-file` are **relative to the current folder** (hence `../runs/…`).
+- Modes that touch the chain (`fetch`, live, `relive`) need RPC: `export HELIUS_API_KEY=…` or `export RPC_URL=https://…`
+  (any Solana node; `WS_URL` for live mode). Keep the key in the environment only — never in files, configs or commits.
+- Tapes are not in the repository (≈ 100 MB): download them with `--mode fetch` for the period first. Downloading past
+  days is practical only via Helius or a node with `getTransactionsForAddress` (`RPC_GTFA=1`).
+
+```bash
+HELIUS_API_KEY=… ./target/release/msim --mode fetch --from 2026-10-01 --to 2026-12-04 --windows 80 --max-calls 5000
+```
+
+## 2. Modes
+
+| Mode | What it does | RPC |
+|---|---|---|
+| `--mode backtest` | replays downloaded tapes for `--from … --to …` (`--to` excluded, UTC) | no |
+| `--mode fetch` | downloads launches, creator funders and tapes of random slot windows | yes |
+| no `--mode` (live) | paper trading in real time: catches creations over WebSocket, decides by the policy, writes a journal | yes |
+| `--mode relive` | re-simulates a saved live journal on freshly downloaded tapes — the run becomes reproducible | for tapes not on disk |
+| `--mode teams` | builds the team list by rule D with a check on the next window | no |
+
+## 3. Flags
+
+The working policy is `configs/all_candidates.conf` (`--dev-min 0.5 --positions 2,3,4,5 --sizes 3 --exit time:1
+--signal-sol 0.5 --max-k 5 --slot-window 0 --entry-fee 0.0006`); always add `--no-mayhem`. A flag on the command line
+overrides the config — that is how scenarios are set.
+
+| Flag | Policy value | What it changes |
+|---|---|---|
+| `--config file` | `configs/all_candidates.conf` | reads flags from a file (one per line, `#` comments) |
+| `--from`, `--to` | test window | backtest or download period |
+| `--watchlist path` | list built **before** `--from` | team list; branch "team → k2". A missing path (`/dev/null`) is an empty list: all entries by signal |
+| `--dev-min SOL` | 0.5 | minimum creator buy |
+| `--no-mayhem` | on | skip tokens in Mayhem mode |
+| `--signal-sol SOL` | 0.5 | demand signal: ahead / k ≥ this value |
+| `--max-k N` | 5 | furthest position of the signal branch |
+| `--slot-window N` | 0 | tx_k no later than creation slot + N; 1000 = no limit |
+| `--sizes 3,5` | 3 | entry size, SOL |
+| `--exit "rules"` | `time:1` | `time:N` — after all trades of slot "entry + N"; `time:N@P` — in slot "entry + N" after P other trades (`@999` = end of slot). Several rules separated by `;` |
+| `--positions 2,3` | 2,3,4,5 | positions for the `k…` grid (fixed-k entry without the policy) |
+| `--drop-same-slot-buys` | scenario | every other buy in the slot of tx_k after ours fails (worst case) |
+| `--fail-sigs file` | scenario | only the listed buys fail: a text file, one transaction signature per line |
+| `--entry-fee`, `--entry-tx-fee` | 0.0006, 0.0001 | entry and network fee, SOL |
+| `--realization`, `--realization-per-sol` | 0.012, 0.018 | simulation haircut: 0.012 + 0.018 × S |
+| `--sample control` or `all` | control | `all` adds G2 tokens — biased upwards, do not use for the policy |
+| `--out file.jsonl` | — | one line per launch with the `grid` of results (section 5) |
+| `--summary-out file.json` | — | all run tables as JSON |
+| `--minutes N`, `--rpc-tape-all` | 60 | live mode: duration; exact tape from RPC for every candidate |
+
+## 4. Which run checks which number
+
+All commands run from `msim/msim` in bash or zsh. `B` is the common backtest prefix; `NOV` and `WEEK` are the test
+windows with their team lists:
+
+```bash
+B() { ./target/release/msim --mode backtest --config configs/all_candidates.conf --no-mayhem "$@"; }
+NOV=(--from 2026-11-01 --to 2026-11-28 --watchlist data/g2/policy/watchlist_D_train_to_2026-11-01.csv)   # list built on October
+WEEK=(--from 2026-11-28 --to 2026-12-03 --watchlist data/g2/watchlist_2026-11-28.csv)                    # list built before 28 Nov
+```
+
+**1. Out-of-sample policy result.** Console block `=== ПОЛИТИКА ВХОДА` (entry policy), line `ВСЯ ПОЛИТИКА` (whole policy):
+trades, mean [90%], share of launches, positions.
+
+```bash
+B "${NOV[@]}"  --summary-out ../runs/policy_nov.json
+B "${WEEK[@]}" --summary-out ../runs/policy_week.json
+```
+
+**2. Sensitivity to signal and slot.**
+
+```bash
+for s in 0 0.5 1.0 1.5; do for sw in 0 1000; do
+  B "${WEEK[@]}" --signal-sol $s --slot-window $sw --summary-out ../runs/sens_week_s${s}_w${sw}.json
+done; done          # same with NOV
+```
+
+**3. Parameter choice on October only.** Empty team list: all entries by signal.
+
+```bash
+for s in 0 0.5 1.0 1.5; do for sw in 0 1000; do
+  B --from 2026-10-01 --to 2026-11-01 --watchlist /dev/null --signal-sol $s --slot-window $sw --summary-out ../runs/oct_s${s}_w${sw}.json
+done; done
+```
+
+**4. Exits and failing buys.** Four exit rules in one run, plus the worst case where every other buy in our slot fails.
+Results per rule are in the console and in `grid` (section 5).
+
+```bash
+X="time:1;time:2@2;time:2@5;time:2@999"
+B "${NOV[@]}"  --exit "$X" --out ../runs/nov.jsonl;  B "${NOV[@]}"  --exit "$X" --drop-same-slot-buys --out ../runs/nov_drop.jsonl
+B "${WEEK[@]}" --exit "$X" --out ../runs/week.jsonl; B "${WEEK[@]}" --exit "$X" --drop-same-slot-buys --out ../runs/week_drop.jsonl
+B "${WEEK[@]}" --fail-sigs data/g2/policy/econ/fail_sigs_3.txt --out ../runs/week_lim.jsonl   # only the listed buys fail
+```
+
+**5. Checking the simulator itself.** Unit tests from section 1; for the Mayhem shift, the same runs without `--no-mayhem`:
+
+```bash
+./target/release/msim --mode backtest --config configs/all_candidates.conf "${WEEK[@]}" --summary-out ../runs/week_with_mayhem.json
+```
+
+**6. A new week — first check of the frozen policy.** The team list is built on data before 3 Dec, the window is after.
+
+```bash
+HELIUS_API_KEY=… ./target/release/msim --mode fetch --from 2026-12-04 --to 2026-12-11 --windows 80 --max-calls 5000
+B --from 2026-12-04 --to 2026-12-11 --watchlist data/g2/watchlist_2026-12-03.csv --summary-out ../runs/policy_dec.json
+```
+
+**7. Weekly team list.** Training — 30 days before the window, check — the next week; `--apply` replaces
+`watchlist.csv` only if the check passes.
+
+```bash
+./target/release/msim --mode teams --config configs/best_5sol_t1.conf --train-from 2026-11-03 --train-to 2026-11-26 \
+  --test-from 2026-11-26 --test-to 2026-12-03 --rule D --list-out data/g2/watchlist_new.csv
+```
+
+**8. Live check.** Policy decisions in real time. Per launch the console prints `◉ … пойман` (creation caught),
+`≈ … по сокету` (quick estimate from the socket), `▶ … токен` (exact result from the RPC tape) and the decision:
+`политика: ВХОД k2 (команда) → …` (enter k2, team), `ВХОД k2 (сигнал: … SOL перед нами) → …` (enter k2, signal: SOL
+ahead of us) or `нет входа: …` (no entry, with the reason). The journal is `data/g2/live/live_<ts>.jsonl`; replay it later
+on fresh tapes:
+
+```bash
+HELIUS_API_KEY=… ./target/release/msim --config configs/all_candidates.conf --no-mayhem --rpc-tape-all --minutes 60
+HELIUS_API_KEY=… ./target/release/msim --mode relive --live-file ../data/g2/live/live_<ts>.jsonl --minutes 60 \
+  --config configs/all_candidates.conf --no-mayhem --summary-out ../runs/relive.json
+```
+
+**9. Your own hypothesis.** Any flag from section 3 on top of the config, e.g. 5 SOL entry and exit after 2 slots:
+`B "${WEEK[@]}" --sizes 5 --exit time:2 --summary-out ../runs/try.json`. The test window must always be later than the
+window used to choose parameters and the team list.
+
+## 5. Reading the output
+
+### Console (example)
+
+Console labels are in Russian; translations are in the comments on the right. Week 28 Nov – 3 Dec 2026, command
+`B "${WEEK[@]}" --out ../runs/week.jsonl` (excerpt; the grid tables in the middle are cut):
+
+```text
+настройки: позиции [2, 3, 4, 5], … размеры [3.0], выход ["time:1"], создатель ≥ 0.5 SOL …   # settings from the config
+список data/g2/watchlist_2026-11-28.csv: создателей 231, источников 17                     # team list: 231 creators, 17 funders
+backtest: запусков 1367 (выборка: случайные запуски), доля подходящих в контроле 26.34% → 9156 в сутки
+backtest: ленты есть у 1367/2077 (65.8%; …); при покрытии < 95% ✓ и --apply блокируются      # tape coverage of the window
+
+=== ИТОГ: одна сделка (SOL, чистыми: …) ===                                              # single trade, net SOL
+   вариант                         сделок | среднее [90% по командам] | прибыльных |    p10 медиана    p90 | худшая лучшая
+   k2|3|time:1                       1131 |  +0.382 [ +0.334;  +0.433] |       56% |  -0.14   +0.06  +1.54 |  -1.07  +6.28  ? не доказано (команд 826)
+   k3|3|time:1                       1035 |  +0.236 [ +0.194;  +0.281] |       41% |  -0.14   -0.09  +1.07 |  -1.17  +5.08  ? не доказано (команд 765)
+   …
+   Полнота лент 65.8% < 95%: экономический вывод и переход к деньгам заблокированы …       # coverage < 95%: ✓ is blocked
+
+=== ПОЛИТИКА ВХОДА (вход 3 SOL, выход time:1; сигнал ≥ 0.5 SOL на сделку перед нами, k ≤ 5, слот создания + 0) ===
+   команда → k2     сделок   201  +0.538 [+0.453; +0.624] ✓                                # team branch: trades, mean [90%]
+   сигнал спроса    сделок   584  +0.626 [+0.563; +0.690] ✓                                # signal branch
+   ВСЯ ПОЛИТИКА     сделок   785  +0.604 [+0.552; +0.656] ✓ · доля запусков 57% · позиции: k2 100% k3 0%
+   прогноз при 5258 сделках в сутки: сутки +3182 [+2393; +3970], …                         # naive scaling, not an income forecast
+```
+
+- Blocks at the end of each mode: **single trade** (mean, 90% interval clustered by team, win rate, p10 / median / p90),
+  **possible income** (Monte-Carlo, 4 000 months), **positions on the curve** (k grid), **place in block**, **entry policy**.
+- Marks: `✓` — lower 90% bound > 0 (in the single-trade table also tape coverage ≥ 95%, n ≥ 30 and ≥ 10 teams);
+  `?` — mean > 0 but not proven; `✗` — loss. In the example above `k2` is `?` only because coverage is 65.8%.
+
+### `--out` (one line per launch)
+
+Fields `mint, creator, team, time, dev, mayhem, create_index, trades, funder_*` and `grid` — results by key
+`kind|size|exit`. A real record from the run above (grid trimmed to two keys, numbers rounded):
+
+```json
+{
+ "mint": "2nmP7JnvYMUg29vebvebrkYrtSgR98Cf4pY37mwZThr4",
+ "creator": "timeworn2X1EwMLSzeVhdVTbVSzSCKuibKd2kQ2Lsyn",
+ "team": false, "time": 1795864915, "dev": 4.938, "mayhem": false, "create_index": 124, "trades": 20,
+ "grid": {
+  "P|3|time:1":  {"k": 2, "ahead_sol": 4.8395, "flow": 0.0119, "be_flow": 0.5667, "net": -0.1398},
+  "k2|3|time:1": {"sol_before": 9.7778, "flow": 0.0119, "be_flow": 0.5667, "exit_slot_offset": 1, "sells": 1, "net": -0.1398}
+ }
+}
+```
+
+Here the signal fired (4.84 SOL ahead of us at k = 2), but after our buy others added only 0.012 SOL against a
+break-even 0.567 SOL, so the trade lost 0.14 SOL.
+
+| grid key kind | Contents |
+|---|---|
+| `P` | policy, signal branch: `net, k, ahead_sol, flow, be_flow` |
+| `k2t` | policy, team branch (k2): `net, k, flow, be_flow` |
+| `k2`, `k3`, … | fixed-k entry without the policy: `net, sol_before, flow, be_flow, exit_slot_offset, sells, …` |
+| `D20`, `L50`, … | place in block: +Δ transactions from creation / entry by latency in ms |
+
+The policy trade of a launch is `k2t` if `team = true` and it has `net`, otherwise `P` (msim's own "entry policy"
+block counts it the same way). `net` — net result, SOL; `flow` — net other buyers' inflow after us (F); `be_flow` —
+break-even inflow (F*). No key or no `net` — no entry, or the exit is not observed in the tape (not counted in n).
+
+### `--summary-out`
+
+The same tables as JSON; the `policy` block holds the policy result per branch (`n`, `mean`, `ci90`).

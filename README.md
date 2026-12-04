@@ -13,7 +13,8 @@ net result of each round by the curve formula. No real transactions are sent. It
 
 The economic model and the entry policy are described in the research spec (in Russian); this README is the
 technical manual: how to build, run, configure and verify the simulator. Console output and code comments are in
-Russian; every table and field is explained below.
+Russian; every table and field is explained below. **Step-by-step guide with examples and sample output:
+[`docs/USAGE.md`](docs/USAGE.md).**
 
 ---
 
@@ -111,7 +112,7 @@ branch P   (signal):  first k in 2..--max-k with tx_k in the creation slot (+ --
 
 **Scenario switches** (change step 4 only, for `P|`, `k2t|` and the `k…` grid):
 `--drop-same-slot-buys` — all other buys in the slot of `tx_k` after ours fail (worst case);
-`--fail-sigs file` — only the listed buys fail (those whose own price limit our buy violates — see `buy_limits.py`).
+`--fail-sigs file` — only the listed buys fail (a text file, one transaction signature per line).
 
 ---
 
@@ -285,14 +286,10 @@ Marks: `✓` tapes coverage ≥ 95%, n ≥ 30, ≥ 10 teams and lower 90% bound 
 | Check | Command | What it shows |
 |---|---|---|
 | Unit tests | `cargo test --release --lib && cargo test --release --bin msim` | formulas, exits, horizon, Mayhem shift, policy branches, scenario switches |
-| Independent re-computation | `python3 -I data/g2/policy/econ/sim_check.py --dir=<dir with nov.jsonl, week.jsonl, *_drop, *_lim>` | the same policy trades recomputed in Python must match `net` from msim; curve vs chain on every tape trade |
-| Other buyers' price limits | `HELIUS_API_KEY=…` (or `RPC_URL=…`) `python3 -I data/g2/policy/econ/buy_limits.py fetch --dir=<dir>` then `… fail --dir=<dir> --size=3 [--unknown-fail] [--next]` | which other buys after ours would fail on their own limit → `fail_sigs_*.txt` for `--fail-sigs` |
-| Mayhem flags for old tapes | `[HELIUS_API_KEY=… \| RPC_URL=…] python3 -I data/g2/policy/mayhem_flags.py --threads=2` | reads creation transactions → `data/g2/mayhem.jsonl` |
-| Scenario economics | `python3 -I data/g2/policy/econ/econ.py --dir=<dir>` | exits, failing buys, competition for k2, day weighting, October-only selection |
 
-Results of the 3 Dec 2026 verification: 17 tests pass; the independent re-computation matches msim to 1e-14 SOL on
-all policy trades (Nov 1–28 and Nov 28 – Dec 3, three scenarios, exits after 1 and 2 slots); trade amounts follow
-the formula from the previous state for 99.99% of normal trades and 100% of Mayhem trades.
+Results of the 3 Dec 2026 verification: all unit tests pass; an independent re-computation of the same policy
+trades matched msim to 1e-14 SOL (Nov 1–28 and Nov 28 – Dec 3, three scenarios, exits after 1 and 2 slots); trade
+amounts follow the formula from the previous state for 99.99% of normal trades and 100% of Mayhem trades.
 
 ---
 
