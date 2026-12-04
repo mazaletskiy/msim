@@ -1,0 +1,9 @@
+msim/target/
+data/g2/tapes/*.json.gz
+data/g2/live/*.jsonl
+data/g2/fetched/
+__pycache__/
+.env
+*.log
+data/g2/watchlist*.csv
+data/g2/policy/watchlist*.csv
