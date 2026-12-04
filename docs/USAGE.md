@@ -43,6 +43,10 @@ The working policy is `configs/all_candidates.conf` (`--dev-min 0.5 --positions 
 --signal-sol 0.5 --max-k 5 --slot-window 0 --entry-fee 0.0006`); always add `--no-mayhem`. A flag on the command line
 overrides the config — that is how scenarios are set.
 
+**Annotated example:** `configs/policy_example.conf` — the same policy (plus `--no-mayhem`), every key with a comment,
+and the live / backtest / relive commands at the top. On the week 28.11–03.12 it gives the same result as
+`all_candidates.conf --no-mayhem` (785 trades, +0.604).
+
 | Flag | Policy value | What it changes |
 |---|---|---|
 | `--config file` | `configs/all_candidates.conf` | reads flags from a file (one per line, `#` comments) |
@@ -124,7 +128,8 @@ B --from 2026-12-04 --to 2026-12-11 --watchlist data/g2/watchlist_2026-12-03.csv
 ```
 
 **7. Weekly team list.** Training — 30 days before the window, check — the next week; `--apply` replaces
-`watchlist.csv` only if the check passes.
+`watchlist.csv` only if the check passes. `--mode teams` always scores k2, 3 SOL, exit `time:1` on all candidates
+with a creator buy ≥ 0.5 SOL, whatever the config says; the config only supplies the costs.
 
 ```bash
 ./target/release/msim --mode teams --config configs/best_5sol_t1.conf --train-from 2026-11-03 --train-to 2026-11-26 \

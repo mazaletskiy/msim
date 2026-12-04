@@ -7,3 +7,4 @@ __pycache__/
 *.log
 data/g2/watchlist*.csv
 data/g2/policy/watchlist*.csv
+runs/

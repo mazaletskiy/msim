@@ -171,7 +171,8 @@ HELIUS_API_KEY=... ./target/release/msim --mode relive --live-file ../data/g2/li
 ### 3.6 Config files
 
 `--config file` reads one `--key value` (or bare flag) per line, `#` starts a comment; command-line flags win.
-`configs/all_candidates.conf` is the working policy configuration:
+`configs/policy_example.conf` is an annotated copy of the policy (every key explained, with the live / backtest / relive
+commands). `configs/all_candidates.conf` is the working policy configuration:
 
 ```
 --dev-min 0.5
