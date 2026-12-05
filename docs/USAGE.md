@@ -67,7 +67,7 @@ buys are one multi-wallet transaction, k2 does not exist and the signal branch e
 | `--fail-sigs file` | scenario | only the listed buys fail: a text file, one transaction signature per line |
 | `--entry-fee`, `--entry-tx-fee` | 0.0006, 0.0001 | entry and network fee, SOL |
 | `--create-slot-fee` | 0 (from tape) | fee on our creation-slot buy; `0.0225` = Block0 fee in force since 2026-12-04 |
-| `--realization`, `--realization-per-sol` | 0.012, 0.018 | simulation haircut: 0.012 + 0.018 × S |
+| `--realization`, `--realization-per-sol` | 0.012, 0.018 | simulation haircut: 0.012 + 0.018 × S. Calibrated on 1–5 SOL entries; for small entries (≤ 0.1 SOL) use `--realization 0`, see section 6 |
 | `--sample control` or `all` | control | `all` adds G2 tokens — biased upwards, do not use for the policy |
 | `--out file.jsonl` | — | one line per launch with the `grid` of results (section 5) |
 | `--summary-out file.json` | — | all run tables as JSON |
@@ -220,3 +220,38 @@ break-even inflow (F*). No key or no `net` — no entry, or the exit is not obse
 ### `--summary-out`
 
 The same tables as JSON; the `policy` block holds the policy result per branch (`n`, `mean`, `ci90`).
+
+## 6. Small entries: the simulation haircut
+
+**What the haircut is.** The replay puts our buy into the real tape and recomputes the curve. In reality the result is
+worse: some other buys after ours fail on their own price limit, other bots react, the sell does not land exactly where
+computed. msim subtracts a margin from every trade: `--realization + --realization-per-sol × S` = 0.012 + 0.018 × S SOL.
+
+**Where the numbers come from.** Calibration on G2's real trades at 1–5 SOL: the same places replayed and compared with
+the on-chain result. The fixed part (0.012) is per trade, the proportional part grows with the price impact of our buy.
+At 3 SOL the haircut is 0.066 SOL, about 2% of the entry.
+
+**Why it is wrong for small entries.** The fixed part does not shrink with size. At 0.05 SOL the haircut is
+0.0129 SOL, 26% of the entry, larger than a typical result of such a trade (±0.005–0.02 SOL). A 0.05 SOL buy barely
+moves the price, others' limits do not trigger, and the replay is near exact: on the bot's real 0.05 SOL trades
+(wallet audit 04.12) the simulator matched the chain within 0.00003 SOL — 400 times less than the haircut.
+
+**The case (live run 05.12, 21:23–21:53 MSK, 30 min).** Policy from `configs/policy_example.conf` (Ф8, k2, `time:1`),
+the bot's actual costs `--entry-fee 0.0011 --entry-tx-fee 0.001`, relive on full tapes (130 of 130 launches), 44 entries
+(13 team, 31 signal):
+
+| Entry | With the default haircut | Without the haircut | Profitable |
+|---|---:|---:|---:|
+| 0.05 SOL | −0.171 SOL (−0.004 per trade), policy marked ✗ | **+0.396 SOL** (+0.009 per trade) | 12 → 35 of 44 |
+| 3 SOL | +22.4 SOL (+0.509 per trade) | +25.3 SOL | 37 → 39 of 44 |
+
+At 0.05 SOL the "loss" is the subtracted margin, not the market. At 3 SOL the conclusion does not depend on the haircut.
+
+**What to do.**
+
+- Small entries (≤ 0.1 SOL): `--realization 0` (keep `--realization-per-sol 0.018`; at 0.05 SOL it adds 0.0009).
+- Large entries (≥ 1 SOL): keep the defaults. Others' price limits are still not modelled: at 3 SOL the real result is
+  30–45% below the replay.
+- Comparing sizes in one run (`--sizes 0.05,3`) applies one haircut formula to both; read the small size from a separate
+  run with `--realization 0`, or add 0.012 back per trade.
+
