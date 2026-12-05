@@ -63,6 +63,7 @@ and the live / backtest / relive commands at the top. On the week 28.11–03.12 
 | `--drop-same-slot-buys` | scenario | every other buy in the slot of tx_k after ours fails (worst case) |
 | `--fail-sigs file` | scenario | only the listed buys fail: a text file, one transaction signature per line |
 | `--entry-fee`, `--entry-tx-fee` | 0.0006, 0.0001 | entry and network fee, SOL |
+| `--create-slot-fee` | 0 (from tape) | fee on our creation-slot buy; `0.0225` = Block0 fee in force since 2026-12-04 |
 | `--realization`, `--realization-per-sol` | 0.012, 0.018 | simulation haircut: 0.012 + 0.018 × S |
 | `--sample control` or `all` | control | `all` adds G2 tokens — biased upwards, do not use for the policy |
 | `--out file.jsonl` | — | one line per launch with the `grid` of results (section 5) |

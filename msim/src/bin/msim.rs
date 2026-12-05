@@ -100,6 +100,9 @@ struct Cfg {
     team_only: bool,
     entry_fee: f64,
     entry_tx_fee: f64,
+    /// Pump.fun + creator fee on our buy in the creation slot, fraction (0 = from the tape). Since 05.12.2026
+    /// ~00:00 MSK every token charges 1.95% + 0.30% on creation-slot trades: --create-slot-fee 0.0225.
+    create_slot_fee: f64,
     realization: f64,
     realization_per_sol: f64,
     paces: Vec<f64>,
@@ -210,6 +213,7 @@ fn parse_cfg_from(mut args: Vec<String>) -> Cfg {
         team_only: args.iter().any(|a| a == "--team-only"),
         entry_fee: get("--entry-fee").and_then(|x| x.parse().ok()).unwrap_or(0.0006),
         entry_tx_fee: get("--entry-tx-fee").and_then(|x| x.parse().ok()).unwrap_or(0.0001),
+        create_slot_fee: get("--create-slot-fee").and_then(|x| x.parse().ok()).unwrap_or(0.0),
         realization: get("--realization").and_then(|x| x.parse().ok()).unwrap_or(0.012),
         realization_per_sol: get("--realization-per-sol").and_then(|x| x.parse().ok()).unwrap_or(0.018),
         paces: list("--pace", ""),
@@ -237,10 +241,11 @@ fn costs(cfg: &Cfg, fee: (f64, f64)) -> Costs {
 
 /// Pump.fun + creator fee from the tape, (buy, sell), at least 1.25% each. Buy: the highest fee of the tape's buys
 /// (some tokens charge 1.95% + creator fee on buys in the creation slot); sell: the highest fee of trades after the
-/// creation slot, where our sells happen.
-fn tape_fees(trades: &[Trade], create_slot: u64) -> (f64, f64) {
+/// creation slot, where our sells happen. `create_slot_fee` raises the buy fee to that level (scenario for archive
+/// tapes recorded before the change; the policy enters only in the creation slot, --slot-window 0).
+fn tape_fees(trades: &[Trade], create_slot: u64, create_slot_fee: f64) -> (f64, f64) {
     let f = |x: &Trade| (x.fee_bps + x.creator_fee_bps) as f64 / 1e4;
-    let buy = trades.iter().filter(|x| x.is_buy).map(f).fold(0.0125, f64::max);
+    let buy = trades.iter().filter(|x| x.is_buy).map(f).fold(0.0125f64.max(create_slot_fee), f64::max);
     let sell = trades.iter().filter(|x| x.slot > create_slot).map(f).fold(0.0125, f64::max);
     (buy, sell)
 }
@@ -550,7 +555,7 @@ fn main() -> Result<()> {
             let mut trades: Vec<Trade> = c.trades.clone();
             trades.sort_by_key(|t| (t.slot, t.index));
             let base = trades.iter().position(|t| !t.in_create).unwrap_or(trades.len());
-            let fee = tape_fees(&trades, c.create_slot);
+            let fee = tape_fees(&trades, c.create_slot, cfg.create_slot_fee);
             let size = cfg.sizes.iter().cloned().fold(0.0, f64::max);
             let (e0, r0) = cfg.exits[0].clone();
             let parts: Vec<String> = (0..4usize).filter_map(|k| {
@@ -608,7 +613,7 @@ fn main() -> Result<()> {
                 }
             }
             let base = trades.iter().position(|t| !t.in_create).unwrap_or(trades.len());
-            let fee = tape_fees(&trades, c.create_slot);
+            let fee = tape_fees(&trades, c.create_slot, cfg.create_slot_fee);
             let (grid, weighted) = evaluate(&trades, base, c.create_slot, create_idx, fee, &cfg, &weights);
             let rec = json!({"mint": c.mint, "creator": c.creator, "signer": c.signer, "time": c.seen_ms / 1000,
                              "funder_creator": funder_of.get(&c.creator).cloned().flatten(), "funder_signer": funder_of.get(&c.signer).cloned().flatten(), "team": team, "dev": c.dev, "mayhem": c.mayhem, "create_slot": c.create_slot, "seen_ms": c.seen_ms,
@@ -866,7 +871,7 @@ fn relive(cfg: &Cfg, weights: &[f64; 7]) -> Result<()> {
         let complete = row["complete"] != false;
         n_complete += complete as usize;
         let base = trades.iter().position(|t| !t.in_create).unwrap_or(trades.len());
-        let fee = tape_fees(&trades, cslot);
+        let fee = tape_fees(&trades, cslot, cfg.create_slot_fee);
         let cidx = row["create"]["index"].as_i64();
         let horizon = msim::sim::tape_horizon(&trades, cslot, cfg.tape_slots, complete);
         let (grid, weighted) = evaluate_h(&trades, base, cslot, cidx, fee, cfg, weights, horizon);
@@ -983,7 +988,7 @@ fn bt_collect(cfg: &Cfg, weights: &[f64; 7], team_creators: &HashSet<String>, te
             t.in_create = t.sig == cs;
         }
         let base = trades.iter().position(|t| !t.in_create).unwrap_or(trades.len());
-        let fee = tape_fees(&trades, cslot);
+        let fee = tape_fees(&trades, cslot, cfg.create_slot_fee);
         let cidx = rows[0]["create"]["index"].as_i64();
         // Mayhem mode: flag from the creation transaction (new tapes; data/g2/mayhem.jsonl for old ones), otherwise from
         // Mayhem program trades in the tape (finds ~94% of such tokens, no false positives)
