@@ -689,6 +689,12 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+/// Inserting at `ins` (after trades[ins-1]) would land inside one transaction: trades[ins] has the same signature.
+/// Such places do not exist on chain — the whole transaction executes at once.
+fn splits_tx(trades: &[Trade], ins: usize) -> bool {
+    ins > 0 && ins < trades.len() && trades[ins].sig == trades[ins - 1].sig
+}
+
 /// Results by "position × size × exit" and latency-weighted: shared computation for live and backtest.
 fn evaluate(trades: &[Trade], base: usize, create_slot: u64, create_idx: Option<i64>, fee: (f64, f64), cfg: &Cfg, weights: &[f64; 7]) -> (serde_json::Map<String, Value>, serde_json::Map<String, Value>) {
     evaluate_h(trades, base, create_slot, create_idx, fee, cfg, weights, create_slot + cfg.tape_slots)
@@ -706,6 +712,10 @@ fn evaluate_h(trades: &[Trade], base: usize, create_slot: u64, create_idx: Optio
                     for &k in &ks {
                         let ins = base + k;
                         if trades.is_empty() || ins > trades.len() {
+                            continue;
+                        }
+                        // one transaction is atomic: several trades of one tx (multi-wallet buy) cannot be split by our buy
+                        if splits_tx(trades, ins) {
                             continue;
                         }
                         let entry_slot = if ins <= base { c_slot } else { trades[ins - 1].slot };
@@ -743,6 +753,7 @@ fn evaluate_h(trades: &[Trade], base: usize, create_slot: u64, create_idx: Optio
                             if ins > trades.len() { break; }
                             // past the creation slot (+ window) the inflow is gone: no entry
                             if trades[ins - 1].slot > c_slot + cfg.slot_window { break; }
+                            if splits_tx(trades, ins) { continue; }
                             let ahead: f64 = trades[base..ins].iter().map(|t| if t.is_buy { t.sol as f64 } else { -(t.sol as f64) }).sum::<f64>() / 1e9;
                             if ahead / k as f64 >= cfg.signal_sol {
                                 entered = Some((k, ins, ahead));
@@ -758,7 +769,7 @@ fn evaluate_h(trades: &[Trade], base: usize, create_slot: u64, create_idx: Optio
                                     "flow": res.flow, "be_flow": res.be_flow}));
                             }
                         }
-                        if base + 2 <= trades.len() && trades[base + 1].slot <= c_slot + cfg.slot_window {
+                        if base + 2 <= trades.len() && trades[base + 1].slot <= c_slot + cfg.slot_window && !splits_tx(trades, base + 2) {
                             let tk = &trades[base + 1];
                             let drop = |t: &Trade| t.is_buy && t.slot == tk.slot && t.index > tk.index && (cfg.drop_same_slot_buys || cfg.fail_sigs.contains(&t.sig));
                             if let Some(res) = simulate_at_until(trades, base + 2, tk.slot, horizon, *size, *rule, costs(cfg, fee), &drop) {
@@ -2231,5 +2242,23 @@ mod tests {
         let base = t.iter().position(|x| !x.in_create).unwrap();
         let g = evaluate_h(&t, base, 100, None, (0.0125, 0.0125), &cfg(&["--max-t2-idx", "14"]), &[0.0; 7], 140).0;
         assert!(g.get("P|3|time:1").is_none());
+    }
+
+    #[test]
+    fn no_entry_inside_one_transaction() {
+        // t1, t2, t3 are one multi-wallet buy transaction: k2 (between t2 and t3) does not exist
+        let mut t = tape(&[(100, 1.0), (100, 0.6), (100, 0.5), (100, 2.0), (100, 1.0), (101, 1.0), (102, 0.1)]);
+        for i in 2..=3 {
+            t[i].sig = t[1].sig.clone();
+            t[i].index = t[1].index;
+        }
+        let mut c = cfg(&[]);
+        c.positions = vec![1, 2, 3];
+        let g = grid(&t, &c);
+        assert!(g.get("k1|3|time:1").is_none() && g.get("k2|3|time:1").is_none(), "inside the tx");
+        assert!(g["k3|3|time:1"]["net"].is_f64(), "right after the whole tx");
+        assert!(g.get("k2t|3|time:1").is_none(), "team k2 inside the tx: no entry");
+        // the signal branch moves to the first place after the whole transaction (k3: ahead 3.1 SOL / 3 ≥ 0.5)
+        assert_eq!(g["P|3|time:1"]["k"], 3);
     }
 }
