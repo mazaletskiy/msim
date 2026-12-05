@@ -50,8 +50,11 @@ pub enum Rule {
 
 #[derive(Debug, Clone, Copy)]
 pub struct Costs {
-    /// Pump.fun + creator fee, fractions
+    /// Pump.fun + creator fee on our buy, fraction
     pub pump_fee: f64,
+    /// Pump.fun + creator fee on our sells, fraction. Since early December 2026 some tokens charge a higher
+    /// protocol fee (1.95% instead of 0.95%) on buys in the creation slot only, so the two sides can differ.
+    pub sell_fee: f64,
     /// network fee and tip for the entry, SOL
     pub entry_tx: f64,
     /// network fee for each sell, SOL
@@ -218,7 +221,7 @@ pub fn simulate_at_until(tape: &[Trade], insert: usize, entry_slot: u64, observe
         if sell_frac > 0.0 {
             let tok = if sell_frac >= 1.0 || held < bought * 0.02 { held } else { held * sell_frac };
             let out = c.sell(tok);
-            proceeds += out / 1e9 * (1.0 - costs.pump_fee);
+            proceeds += out / 1e9 * (1.0 - costs.sell_fee);
             held -= tok;
             sells += 1;
             last_sell = cur_slot;
@@ -268,7 +271,7 @@ pub fn breakeven_flow(c: Curve, sol_in: f64, spend: f64, costs: Costs) -> f64 {
     let back = |f: f64| -> f64 {
         let mut c2 = c1;
         c2.buy(f * 1e9);
-        c2.sell(held) / 1e9 * (1.0 - costs.pump_fee) - spend - costs.entry_tx - costs.exit_tx
+        c2.sell(held) / 1e9 * (1.0 - costs.sell_fee) - spend - costs.entry_tx - costs.exit_tx
     };
     let (mut lo, mut hi) = (0.0f64, 200.0f64);
     if back(lo) >= 0.0 {
@@ -290,7 +293,7 @@ mod tests {
     const F: f64 = 0.0125;
 
     fn costs(c: f64) -> Costs {
-        Costs { pump_fee: F, entry_tx: c, exit_tx: 0.0 }
+        Costs { pump_fee: F, sell_fee: F, entry_tx: c, exit_tx: 0.0 }
     }
 
     /// Curve with `x` virtual SOL (in SOL).
@@ -446,6 +449,21 @@ mod tests {
         let last = run(Rule::TimeAt { hold: 2, pos: 999 });
         assert_eq!(last.exit_slot, 102);
         assert!((last.flow - 5.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn buy_and_sell_fees_apply_to_their_own_side() {
+        // a higher buy fee lowers what reaches the curve; a sell fee only scales the proceeds
+        let mut c = curve_at(30.0);
+        let tape = vec![trade(100, 0, &mut c, true, 1.0), trade(100, 1, &mut c, true, 1.0), trade(102, 0, &mut c, true, 2.0)];
+        let run = |b: f64, s: f64| simulate_at_until(&tape, 2, 100, 103, 1.0, Rule::Time { hold: 1 },
+            Costs { pump_fee: b, sell_fee: s, entry_tx: 0.0, exit_tx: 0.0 }, &|_| false).unwrap();
+        let same = run(0.0125, 0.0125);
+        let high_buy = run(0.0225, 0.0125);
+        let high_both = run(0.0225, 0.0225);
+        assert!(high_buy.pnl < same.pnl);
+        assert!(high_both.pnl < high_buy.pnl);
+        assert!((high_both.proceeds / high_buy.proceeds - (1.0 - 0.0225) / (1.0 - 0.0125)).abs() < 1e-9);
     }
 
     #[test]

@@ -93,8 +93,12 @@ the curve, tokens, curve reserves after the trade (from the Pump.fun `TradeEvent
 1. The curve is a constant product of virtual reserves: `x · y = K` (x — SOL, y — tokens).
 2. **Entry position k** — the number of other trades of this token executed between the creator's transaction and
    our buy. We insert our buy right after trade `tx_k`, in its slot; the starting state is the actual reserves after `tx_k`.
-3. Our buy puts `size × (1 − f)` SOL into the curve, where `f` is the Pump.fun + creator fee taken from the tape
-   (at least 1.25%).
+3. Our buy puts `size × (1 − f_buy)` SOL into the curve and each sell returns `out × (1 − f_sell)`. Both fees
+   (Pump.fun + creator, at least 1.25%) come from the tape: `f_buy` is the highest fee of its buys, `f_sell` the highest
+   fee of its trades after the creation slot. Since early December 2026 some tokens charge 1.95% + creator fee
+   (instead of 0.95% + creator fee) on buys in the creation slot only, so the two sides can differ by 1%.
+   Checked against a live wallet (29 round trips, 0.05 SOL, actual position, size and sell slot): the simulated
+   curve result matched the on-chain one within 0.000026 SOL per trip.
 4. Other trades after us are replayed by the formula: buys by their SOL amount (they get fewer tokens because we
    raised the price), sells by their token amount.
 5. **Mayhem tokens.** In Mayhem mode the Mayhem program (`MAyhSm…`) trades the token itself; its trades execute by

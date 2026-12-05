@@ -231,8 +231,18 @@ fn parse_cfg_from(mut args: Vec<String>) -> Cfg {
     }
 }
 
-fn costs(cfg: &Cfg, pump_fee: f64) -> Costs {
-    Costs { pump_fee, entry_tx: cfg.entry_fee + cfg.entry_tx_fee, exit_tx: 0.000105 }
+fn costs(cfg: &Cfg, fee: (f64, f64)) -> Costs {
+    Costs { pump_fee: fee.0, sell_fee: fee.1, entry_tx: cfg.entry_fee + cfg.entry_tx_fee, exit_tx: 0.000105 }
+}
+
+/// Pump.fun + creator fee from the tape, (buy, sell), at least 1.25% each. Buy: the highest fee of the tape's buys
+/// (some tokens charge 1.95% + creator fee on buys in the creation slot); sell: the highest fee of trades after the
+/// creation slot, where our sells happen.
+fn tape_fees(trades: &[Trade], create_slot: u64) -> (f64, f64) {
+    let f = |x: &Trade| (x.fee_bps + x.creator_fee_bps) as f64 / 1e4;
+    let buy = trades.iter().filter(|x| x.is_buy).map(f).fold(0.0125, f64::max);
+    let sell = trades.iter().filter(|x| x.slot > create_slot).map(f).fold(0.0125, f64::max);
+    (buy, sell)
 }
 
 /// Own launches + downloaded ones, one record per mint (the first seen): downloaded slot windows may overlap,
@@ -540,7 +550,7 @@ fn main() -> Result<()> {
             let mut trades: Vec<Trade> = c.trades.clone();
             trades.sort_by_key(|t| (t.slot, t.index));
             let base = trades.iter().position(|t| !t.in_create).unwrap_or(trades.len());
-            let fee = trades.iter().map(|x| (x.fee_bps + x.creator_fee_bps) as f64 / 1e4).fold(0.0125, f64::max);
+            let fee = tape_fees(&trades, c.create_slot);
             let size = cfg.sizes.iter().cloned().fold(0.0, f64::max);
             let (e0, r0) = cfg.exits[0].clone();
             let parts: Vec<String> = (0..4usize).filter_map(|k| {
@@ -598,7 +608,7 @@ fn main() -> Result<()> {
                 }
             }
             let base = trades.iter().position(|t| !t.in_create).unwrap_or(trades.len());
-            let fee = trades.iter().map(|x| (x.fee_bps + x.creator_fee_bps) as f64 / 1e4).fold(0.0125, f64::max);
+            let fee = tape_fees(&trades, c.create_slot);
             let (grid, weighted) = evaluate(&trades, base, c.create_slot, create_idx, fee, &cfg, &weights);
             let rec = json!({"mint": c.mint, "creator": c.creator, "signer": c.signer, "time": c.seen_ms / 1000,
                              "funder_creator": funder_of.get(&c.creator).cloned().flatten(), "funder_signer": funder_of.get(&c.signer).cloned().flatten(), "team": team, "dev": c.dev, "mayhem": c.mayhem, "create_slot": c.create_slot, "seen_ms": c.seen_ms,
@@ -667,12 +677,12 @@ fn main() -> Result<()> {
 }
 
 /// Results by "position × size × exit" and latency-weighted: shared computation for live and backtest.
-fn evaluate(trades: &[Trade], base: usize, create_slot: u64, create_idx: Option<i64>, fee: f64, cfg: &Cfg, weights: &[f64; 7]) -> (serde_json::Map<String, Value>, serde_json::Map<String, Value>) {
+fn evaluate(trades: &[Trade], base: usize, create_slot: u64, create_idx: Option<i64>, fee: (f64, f64), cfg: &Cfg, weights: &[f64; 7]) -> (serde_json::Map<String, Value>, serde_json::Map<String, Value>) {
     evaluate_h(trades, base, create_slot, create_idx, fee, cfg, weights, create_slot + cfg.tape_slots)
 }
 
 /// Same with an explicit tape observation horizon (truncated tapes: up to the slot before the last trade).
-fn evaluate_h(trades: &[Trade], base: usize, create_slot: u64, create_idx: Option<i64>, fee: f64, cfg: &Cfg, weights: &[f64; 7], horizon: u64) -> (serde_json::Map<String, Value>, serde_json::Map<String, Value>) {
+fn evaluate_h(trades: &[Trade], base: usize, create_slot: u64, create_idx: Option<i64>, fee: (f64, f64), cfg: &Cfg, weights: &[f64; 7], horizon: u64) -> (serde_json::Map<String, Value>, serde_json::Map<String, Value>) {
     let c_slot = create_slot;
             let mut grid = serde_json::Map::new();
             let mut weighted = serde_json::Map::new();
@@ -856,7 +866,7 @@ fn relive(cfg: &Cfg, weights: &[f64; 7]) -> Result<()> {
         let complete = row["complete"] != false;
         n_complete += complete as usize;
         let base = trades.iter().position(|t| !t.in_create).unwrap_or(trades.len());
-        let fee = trades.iter().map(|x| (x.fee_bps + x.creator_fee_bps) as f64 / 1e4).fold(0.0125, f64::max);
+        let fee = tape_fees(&trades, cslot);
         let cidx = row["create"]["index"].as_i64();
         let horizon = msim::sim::tape_horizon(&trades, cslot, cfg.tape_slots, complete);
         let (grid, weighted) = evaluate_h(&trades, base, cslot, cidx, fee, cfg, weights, horizon);
@@ -973,7 +983,7 @@ fn bt_collect(cfg: &Cfg, weights: &[f64; 7], team_creators: &HashSet<String>, te
             t.in_create = t.sig == cs;
         }
         let base = trades.iter().position(|t| !t.in_create).unwrap_or(trades.len());
-        let fee = trades.iter().map(|x| (x.fee_bps + x.creator_fee_bps) as f64 / 1e4).fold(0.0125, f64::max);
+        let fee = tape_fees(&trades, cslot);
         let cidx = rows[0]["create"]["index"].as_i64();
         // Mayhem mode: flag from the creation transaction (new tapes; data/g2/mayhem.jsonl for old ones), otherwise from
         // Mayhem program trades in the tape (finds ~94% of such tokens, no false positives)
@@ -2127,7 +2137,7 @@ mod tests {
 
     fn grid(t: &[Trade], c: &Cfg) -> serde_json::Map<String, Value> {
         let base = t.iter().position(|x| !x.in_create).unwrap();
-        evaluate_h(t, base, 100, Some(10), 0.0125, c, &[0.0; 7], 140).0
+        evaluate_h(t, base, 100, Some(10), (0.0125, 0.0125), c, &[0.0; 7], 140).0
     }
 
     #[test]
