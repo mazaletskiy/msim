@@ -345,7 +345,7 @@ fn main() -> Result<()> {
         for line in csv.lines().skip(1) {
             let c: Vec<&str> = line.split(',').collect();
             if c.len() >= 10 {
-                if c[0] == "funder" {
+                if c[0] == "funder" || c[0] == "источник" {
                     team_funders.insert(c[1].to_string());
                 } else {
                     team_creators.insert(c[1].to_string());

@@ -45,8 +45,8 @@ overrides the config — that is how scenarios are set.
 
 **Annotated example:** `configs/policy_example.conf` — the same policy (plus `--no-mayhem`), every key with a comment,
 and the live / backtest / relive commands at the top. It also sets `--create-slot-fee 0.0225` (Block0) and
-`--max-t2-idx 14` (Ф8): November 184 trades +0.394 SOL per trade, week 28.11–03.12 603 trades +0.479
-(without Ф8: 224 / +0.315 and 685 / +0.414). Our buy is never placed inside one transaction: when t2 and the next
+`--max-t2-idx 14` (Ф8): November 184 trades +0.394 SOL per trade, week 28.11–03.12 607 trades +0.476
+(without Ф8: 224 / +0.315 and 704 / +0.399). Our buy is never placed inside one transaction: when t2 and the next
 buys are one multi-wallet transaction, k2 does not exist and the signal branch enters after the whole transaction (k3–k5).
 
 | Flag | Policy value | What it changes |
