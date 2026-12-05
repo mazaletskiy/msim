@@ -44,8 +44,9 @@ The working policy is `configs/all_candidates.conf` (`--dev-min 0.5 --positions 
 overrides the config — that is how scenarios are set.
 
 **Annotated example:** `configs/policy_example.conf` — the same policy (plus `--no-mayhem`), every key with a comment,
-and the live / backtest / relive commands at the top. On the week 28.11–03.12 it gives the same result as
-`all_candidates.conf --no-mayhem` (785 trades, +0.604).
+and the live / backtest / relive commands at the top. It also sets `--create-slot-fee 0.0225` (Block0) and
+`--max-t2-idx 14` (Ф8): November 199 trades +0.556 SOL per trade, week 28.11–03.12 684 trades +0.663
+(without Ф8: 239 / +0.455 and 766 / +0.585).
 
 | Flag | Policy value | What it changes |
 |---|---|---|
@@ -57,6 +58,7 @@ and the live / backtest / relive commands at the top. On the week 28.11–03.12 
 | `--signal-sol SOL` | 0.5 | demand signal: ahead / k ≥ this value |
 | `--max-k N` | 5 | furthest position of the signal branch |
 | `--slot-window N` | 0 | tx_k no later than creation slot + N; 1000 = no limit |
+| `--max-t2-idx N` | 14 | filter Ф8: t2 in the creation slot and ≤ N block transactions after the creation transaction (teams too). Needs the creation index: archive tapes have it, live needs `--rpc-tape-all` |
 | `--sizes 3,5` | 3 | entry size, SOL |
 | `--exit "rules"` | `time:1` | `time:N` — after all trades of slot "entry + N"; `time:N@P` — in slot "entry + N" after P other trades (`@999` = end of slot). Several rules separated by `;` |
 | `--positions 2,3` | 2,3,4,5 | positions for the `k…` grid (fixed-k entry without the policy) |

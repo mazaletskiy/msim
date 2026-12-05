@@ -16,6 +16,7 @@
 //!     --minutes 10                 duration
 //!     --rpc-tape-all               live: exact tape from RPC for every candidate (not only teams), to build teams from the stream (~4.5k requests a day)
 //!     --rpc-tape                   live: tapes of team launches come from RPC (exact order in block, ~1 request per launch)
+//!     --max-t2-idx 14              entry policy filter Ф8: t2 in the creation slot, ≤ 14 block transactions after creation (live: needs --rpc-tape-all)
 //!     --positions 0,1,2,3          entry positions (other trades before us after creation)
 //!     --watchlist data/g2/watchlist.csv   team list (type,address,…,creator_wallets: 10 columns)
 //!     --feed-deltas 1,20,40,100    live: places in block printed for each token (must be in --deltas)
@@ -79,6 +80,9 @@ struct Cfg {
     max_k: usize,
     /// entry policy: the trade tx_k we stand behind is no later than creation slot + slot_window (0 = creation slot only)
     slot_window: u64,
+    /// entry policy, filter Ф8: t2 (second other trade) in the creation slot and at most this many block transactions
+    /// after the creation transaction; None = no filter. Needs the exact tape (RPC/archive): without the creation index no entry
+    max_t2_idx: Option<i64>,
     /// entry policy, worst case: other buys in the same slot after tx_k fail (they hit their own price limit)
     drop_same_slot_buys: bool,
     /// policy: skip tokens created in Mayhem mode
@@ -192,6 +196,7 @@ fn parse_cfg_from(mut args: Vec<String>) -> Cfg {
         signal_sol: get("--signal-sol").and_then(|x| x.parse().ok()).unwrap_or(0.5),
         max_k: get("--max-k").and_then(|x| x.parse().ok()).unwrap_or(5),
         slot_window: get("--slot-window").and_then(|x| x.parse().ok()).unwrap_or(0),
+        max_t2_idx: get("--max-t2-idx").and_then(|x| x.parse().ok()),
         drop_same_slot_buys: args.iter().any(|a| a == "--drop-same-slot-buys"),
         no_mayhem: args.iter().any(|a| a == "--no-mayhem"),
         live_file: get("--live-file"),
@@ -410,6 +415,9 @@ fn main() -> Result<()> {
     };
     let mut ws = connect()?;
     let rpc_tape = if cfg.rpc_tape || cfg.rpc_tape_all { Some(Rpc::from_env()?) } else { None };
+    if cfg.max_t2_idx.is_some() && !cfg.rpc_tape_all {
+        eprintln!("warning: --max-t2-idx (Ф8) needs the creation tx index, known only from the RPC tape: add --rpc-tape-all, otherwise launches without it get no policy entry");
+    }
     let mut last_ping = Instant::now();
     let mut reconnects = 0u32;
     let mut main_sub: Option<u64> = None;
@@ -725,7 +733,10 @@ fn evaluate_h(trades: &[Trade], base: usize, create_slot: u64, create_idx: Optio
                     // with tx index ≤ creation index + 1.5 × L (as in econ_model); 0 ms = right after the creator's transaction
                     // entry policy: the first position k in 2..=max_k where the mean SOL of other trades ahead of us ≥ signal_sol;
                     // key P|… is the signal result, k2t|… the k2 entry for a team from the list (chosen at aggregation by the team flag)
-                    {
+                    // Ф8: place of t2 in the block (tx index of t2 minus tx index of creation); team entries are not exempt
+                    let t2_didx = trades.get(base + 1).filter(|t| t.slot == c_slot).and_then(|t| create_idx.map(|ci| t.index - ci));
+                    let f8_ok = cfg.max_t2_idx.map_or(true, |m| t2_didx.map_or(false, |d| d <= m));
+                    if f8_ok {
                         let mut entered = None;
                         for k in 2..=cfg.max_k {
                             let ins = base + k;
@@ -743,7 +754,7 @@ fn evaluate_h(trades: &[Trade], base: usize, create_slot: u64, create_idx: Optio
                             let tk = &trades[ins - 1];
                             let drop = |t: &Trade| t.is_buy && t.slot == tk.slot && t.index > tk.index && (cfg.drop_same_slot_buys || cfg.fail_sigs.contains(&t.sig));
                             if let Some(res) = simulate_at_until(trades, ins, tk.slot, horizon, *size, *rule, costs(cfg, fee), &drop) {
-                                grid.insert(format!("P|{size}|{ename}"), json!({"net": res.pnl - cfg.realization - cfg.realization_per_sol * size, "k": k, "ahead_sol": ahead,
+                                grid.insert(format!("P|{size}|{ename}"), json!({"net": res.pnl - cfg.realization - cfg.realization_per_sol * size, "k": k, "ahead_sol": ahead, "t2_didx": t2_didx,
                                     "flow": res.flow, "be_flow": res.be_flow}));
                             }
                         }
@@ -751,7 +762,7 @@ fn evaluate_h(trades: &[Trade], base: usize, create_slot: u64, create_idx: Optio
                             let tk = &trades[base + 1];
                             let drop = |t: &Trade| t.is_buy && t.slot == tk.slot && t.index > tk.index && (cfg.drop_same_slot_buys || cfg.fail_sigs.contains(&t.sig));
                             if let Some(res) = simulate_at_until(trades, base + 2, tk.slot, horizon, *size, *rule, costs(cfg, fee), &drop) {
-                                grid.insert(format!("k2t|{size}|{ename}"), json!({"net": res.pnl - cfg.realization - cfg.realization_per_sol * size, "k": 2, "flow": res.flow, "be_flow": res.be_flow}));
+                                grid.insert(format!("k2t|{size}|{ename}"), json!({"net": res.pnl - cfg.realization - cfg.realization_per_sol * size, "k": 2, "t2_didx": t2_didx, "flow": res.flow, "be_flow": res.be_flow}));
                             }
                         }
                     }
@@ -1642,7 +1653,8 @@ fn policy_table(done: &[Value], cfg: &Cfg, per_day: f64) -> Value {
             let mark = |m: f64, lo: f64| if lo > 0.0 { " ✓" } else if m > 0.0 { " ?" } else { " ✗" };
             let share = all.len() as f64 / done.len().max(1) as f64;
             let lam = cfg.paces.first().copied().unwrap_or(per_day) * share;
-            eprintln!("\n=== ENTRY POLICY (entry {size} SOL, exit {e}; signal ≥ {} SOL per trade ahead of us, k ≤ {}, creation slot + {}) ===", cfg.signal_sol, cfg.max_k, cfg.slot_window);
+            eprintln!("\n=== ENTRY POLICY (entry {size} SOL, exit {e}; signal ≥ {} SOL per trade ahead of us, k ≤ {}, creation slot + {}{}) ===", cfg.signal_sol, cfg.max_k, cfg.slot_window,
+                cfg.max_t2_idx.map_or(String::new(), |m| format!(", Ф8: t2 ≤ {m} tx after creation")));
             let mut branches = serde_json::Map::new();
             for br in ["team → k2", "demand signal"] {
                 let xs: Vec<f64> = all.iter().filter(|x| x.2 == br).map(|x| x.0).collect();
@@ -1670,7 +1682,7 @@ fn policy_table(done: &[Value], cfg: &Cfg, per_day: f64) -> Value {
                 Value::Null
             };
             let kdj: serde_json::Map<String, Value> = kd.iter().map(|(k, n)| (format!("k{k}"), json!(*n as f64 / all.len() as f64))).collect();
-            out.push(json!({"size": size, "exit": e, "signal_sol": cfg.signal_sol, "max_k": cfg.max_k, "slot_window": cfg.slot_window, "n": xs.len(), "share": share,
+            out.push(json!({"size": size, "exit": e, "signal_sol": cfg.signal_sol, "max_k": cfg.max_k, "slot_window": cfg.slot_window, "max_t2_idx": cfg.max_t2_idx, "n": xs.len(), "share": share,
                 "mean": m, "ci90": [lo, hi], "k_dist": kdj, "branches": branches, "forecast": fc}));
         }
     }
@@ -2199,5 +2211,25 @@ mod tests {
         let g2 = grid(&t, &cfg(&["--fail-sigs", dir.to_str().unwrap()]));
         assert_eq!(g2["P|3|time:1"]["net"], full["P|3|time:1"]["net"]);
         let _ = std::fs::remove_file(&dir);
+    }
+
+    #[test]
+    fn filter_f8_limits_t2_place_in_block() {
+        // creation at index 10, t1 at 11, t2 at 12 → t2 is 2 block transactions after creation
+        let mut t = tape(&[(100, 1.0), (100, 0.6), (100, 0.5), (100, 2.0), (101, 1.0), (102, 0.1)]);
+        let g = grid(&t, &cfg(&["--max-t2-idx", "2"]));
+        assert_eq!(g["P|3|time:1"]["t2_didx"], 2);
+        assert!(g["k2t|3|time:1"]["net"].is_f64());
+        let g = grid(&t, &cfg(&["--max-t2-idx", "1"]));
+        assert!(g.get("P|3|time:1").is_none() && g.get("k2t|3|time:1").is_none(), "t2 too far: no entry, teams included");
+        // t2 15 transactions after creation (other programs in between) → refused at 14
+        t[2].index = 25;
+        t[3].index = 26;
+        assert!(grid(&t, &cfg(&["--max-t2-idx", "14"])).get("P|3|time:1").is_none());
+        assert!(grid(&t, &cfg(&[]))["P|3|time:1"]["net"].is_f64(), "without the flag the filter is off");
+        // unknown creation index: the filter cannot be checked → no entry
+        let base = t.iter().position(|x| !x.in_create).unwrap();
+        let g = evaluate_h(&t, base, 100, None, (0.0125, 0.0125), &cfg(&["--max-t2-idx", "14"]), &[0.0; 7], 140).0;
+        assert!(g.get("P|3|time:1").is_none());
     }
 }

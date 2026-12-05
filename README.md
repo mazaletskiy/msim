@@ -117,6 +117,8 @@ team  := creator / signer / their first funder is in the watchlist
 branch k2t (team):    enter at k2 if tx_2 is in the creation slot (+ --slot-window)
 branch P   (signal):  first k in 2..--max-k with tx_k in the creation slot (+ --slot-window)
                       and ahead/k ≥ --signal-sol, ahead = Σ buy SOL − Σ sell SOL of t1..tk
+filter Ф8 (--max-t2-idx N, both branches): t2 in the creation slot and at most N block transactions after the
+                      creation transaction; without the creation index (live without --rpc-tape-all) no entry
 ```
 
 **Scenario switches** (change step 4 only, for `P|`, `k2t|` and the `k…` grid):
@@ -210,6 +212,7 @@ commands). `configs/all_candidates.conf` is the working policy configuration:
 | `--signal-sol SOL` | 0.5 | demand signal: SOL per other trade ahead of us |
 | `--max-k N` | 5 | farthest position for the signal branch |
 | `--slot-window N` | 0 | `tx_k` must be within creation slot + N (1000 = no limit) |
+| `--max-t2-idx N` | off | filter Ф8: t2 in the creation slot, ≤ N block transactions after creation (ТЗ: 14); live needs `--rpc-tape-all` |
 | **Grid / positions** | | |
 | `--positions 0,1,2` | 0…6 | positions k for the `k{k}|size|exit` grid |
 | `--sizes 3,5` | 3,5 | entry sizes, SOL |
