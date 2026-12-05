@@ -117,6 +117,7 @@ team  := creator / signer / their first funder is in the watchlist
 branch k2t (team):    enter at k2 if tx_2 is in the creation slot (+ --slot-window)
 branch P   (signal):  first k in 2..--max-k with tx_k in the creation slot (+ --slot-window)
                       and ahead/k ≥ --signal-sol, ahead = Σ buy SOL − Σ sell SOL of t1..tk
+atomic tx: no position between trades of one transaction (multi-wallet buy); k2t then skips, P takes the first k after it
 filter Ф8 (--max-t2-idx N, both branches): t2 in the creation slot and at most N block transactions after the
                       creation transaction; without the creation index (live without --rpc-tape-all) no entry
 ```
