@@ -299,3 +299,20 @@ others' buys that our buy itself would knock out: the larger the entry, the more
 an argument against entries above 3 SOL and for checking 1–1.5 SOL on the same tapes. Archive backtest numbers in
 section 4 are without limits.
 
+**Entry size with limits (archive backtest, Ф8, `all_candidates.conf`, SOL per trade).** "Exact" — each other buy in
+our slot with its own downloaded limit (`--fail-sigs data/g2/policy/econ/fail_sigs_<size>.txt`); "model" —
+`--other-limits`:
+
+| Entry | Nov, all through | Nov, exact | Nov, model | Week, all through | Week, exact | Week, model |
+|---|---:|---:|---:|---:|---:|---:|
+| 0.5 SOL | +0.067 | +0.055 | +0.050 | +0.082 | +0.070 | +0.066 |
+| 1 SOL | +0.141 | +0.102 | +0.089 | +0.172 | +0.136 | +0.117 |
+| 1.5 SOL | +0.210 | +0.135 | +0.104 | +0.255 | +0.182 | +0.143 |
+| 3 SOL | +0.394 | +0.145 | +0.115 | +0.476 | +0.246 | +0.185 |
+| 5 SOL | +0.587 | +0.076 | +0.072 | +0.710 | +0.238 | +0.174 |
+
+The model is stricter than the exact limits (3 SOL: −0.03 in November, −0.06 in the week), so live results with
+`--other-limits` are on the low side. With limits the result per trade stops growing at about 3 SOL and falls at 5 SOL;
+per SOL of entry 0.5–1.5 SOL is best. On the live run 19:01–19:49 MSK 1.5 SOL gave the same total as 3 SOL (+4.6 SOL
+on 51 entries).
+
