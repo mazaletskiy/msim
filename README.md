@@ -226,6 +226,7 @@ commands). `configs/all_candidates.conf` is the working policy configuration:
 | `--entry-fee SOL` | 0.0006 | priority fee / Jito tip for the entry |
 | `--entry-tx-fee SOL` | 0.0001 | network fee of the entry tx |
 | `--create-slot-fee F` | 0 (from tape) | Pump.fun + creator fee on our buy in the creation slot, fraction. Since 2026-12-04 the Block0 fee applies: `0.0225` (1.95% + 0.30%). Use it on archive tapes recorded before the change |
+| `--other-limits file` | off | others' price limits: buys in our slot fail if our buy worsens their fill beyond their tolerance (`msim/configs/buy_limit_tolerance.txt`; `--limit-draws 20`, `--limit-slots 0`) — docs/USAGE.md, section 7 |
 | `--realization SOL` | 0.012 | simulation correction, fixed part (calibrated on 1–5 SOL; use 0 for entries ≤ 0.1 SOL — docs/USAGE.md, section 6) |
 | `--realization-per-sol x` | 0.018 | simulation correction per SOL of entry |
 | **Scenarios** | | |

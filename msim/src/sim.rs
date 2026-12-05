@@ -59,6 +59,38 @@ pub struct Costs {
     pub entry_tx: f64,
     /// network fee for each sell, SOL
     pub exit_tx: f64,
+    /// others' price limits (`--other-limits`): sorted tolerances of real buys, see [`LimitModel`]
+    pub limits: Option<LimitModel>,
+}
+
+/// Others' price limits. Every Pump.fun buy carries a limit: "exactly N tokens for at most X SOL" (`buy`) or
+/// "X SOL for at least N tokens" (`buy_exact_sol_in`). Tolerance s = how much worse a fill the buyer accepts than the one
+/// it got on chain (max_sol_cost / cost − 1, or tokens / min_tokens − 1). Real limits of the tape's own buys are not in
+/// the tape, so each other buy after ours draws s from the empirical distribution (deterministic per trade and draw);
+/// only buys sent before ours landed can fail (`slots`, default: our slot); the buy fails if our buy worsened its fill beyond s (tokens on chain / tokens now > 1 + s). A failed buy fails its
+/// whole transaction (other buys of the same signature too), does not move the curve, and later sells of a wallet whose
+/// buys all failed are dropped (it holds nothing). The result is the mean over `draws` draws.
+#[derive(Debug, Clone, Copy)]
+pub struct LimitModel {
+    pub tolerance: &'static [f64],
+    pub draws: u32,
+    /// limits apply to other buys up to slot "entry + slots": 0 = our slot only. A buy in a later slot was built after
+    /// our buy landed, its limit counts from the price that already includes our buy, so our buy cannot trip it.
+    pub slots: u64,
+}
+
+impl LimitModel {
+    fn draw(&self, t: &Trade, salt: u32) -> f64 {
+        // FNV-1a over signature, wallet and draw number → quantile of the distribution
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in t.sig.bytes().chain(t.wallet.bytes()).chain(salt.to_le_bytes()) {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        let n = self.tolerance.len();
+        let i = ((h >> 11) as f64 / (1u64 << 53) as f64 * n as f64) as usize;
+        self.tolerance[i.min(n - 1)].max(0.001)
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -76,6 +108,9 @@ pub struct SimResult {
     pub flow: f64,
     /// net other inflow needed to break even (after fees), SOL
     pub be_flow: f64,
+    /// others' buys after ours that fail on their price limit (`--other-limits`), count and SOL (mean over draws)
+    pub failed: f64,
+    pub failed_sol: f64,
 }
 
 /// `tape`: token trades in execution order; `insert`: how many trades execute before our buy;
@@ -129,7 +164,36 @@ pub fn simulate_at(tape: &[Trade], insert: usize, entry_slot: u64, entry_sol: f6
 
 /// `observed_through`: the last slot the tape observed, including slots without trades.
 /// If the rule did not close the position by this horizon, `None` is returned, not an invented sell at the last price.
+/// With others' price limits (`costs.limits`) the result is the mean over the model's draws.
 pub fn simulate_at_until(tape: &[Trade], insert: usize, entry_slot: u64, observed_through: u64, entry_sol: f64, rule: Rule, costs: Costs, skip: &dyn Fn(&Trade) -> bool) -> Option<SimResult> {
+    let Some(lm) = costs.limits else { return replay(tape, insert, entry_slot, observed_through, entry_sol, rule, costs, skip, None) };
+    let n = lm.draws.max(1);
+    let mut acc: Option<SimResult> = None;
+    for salt in 0..n {
+        let r = replay(tape, insert, entry_slot, observed_through, entry_sol, rule, costs, skip, Some((lm, salt)))?;
+        match acc.as_mut() {
+            None => acc = Some(r),
+            Some(a) => {
+                a.pnl += r.pnl;
+                a.proceeds += r.proceeds;
+                a.flow += r.flow;
+                a.failed += r.failed;
+                a.failed_sol += r.failed_sol;
+            }
+        }
+    }
+    acc.map(|mut a| {
+        let k = n as f64;
+        a.pnl /= k;
+        a.proceeds /= k;
+        a.flow /= k;
+        a.failed /= k;
+        a.failed_sol /= k;
+        a
+    })
+}
+
+fn replay(tape: &[Trade], insert: usize, entry_slot: u64, observed_through: u64, entry_sol: f64, rule: Rule, costs: Costs, skip: &dyn Fn(&Trade) -> bool, lim: Option<(LimitModel, u32)>) -> Option<SimResult> {
     let trades: Vec<&Trade> = tape.iter().collect();
     if trades.is_empty() || insert > trades.len() || observed_through < entry_slot {
         return None;
@@ -157,6 +221,13 @@ pub fn simulate_at_until(tape: &[Trade], insert: usize, entry_slot: u64, observe
     let mut tx_cost = costs.entry_tx;
     let mut i = insert;
     let mut cur_slot = entry_slot;
+    // others' limits: wallets holding tokens (bought before us or a buy after us went through), wallets whose buys failed
+    let mut holders: std::collections::HashSet<&str> = trades[..insert].iter().filter(|t| t.is_buy).map(|t| t.wallet.as_str()).collect();
+    let mut dropped: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut failed_sigs: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let (mut failed, mut failed_sol) = (0.0f64, 0.0f64);
+    // start of the current transaction: curve and flow to roll back to if one of its buys fails
+    let mut tx_start: Option<(&str, Curve, f64, Vec<&str>)> = None;
     loop {
         // trades of the current slot
         let mut in_slot = 0u64;
@@ -173,6 +244,55 @@ pub fn simulate_at_until(tape: &[Trade], insert: usize, entry_slot: u64, observe
             i += 1;
             if skip(t) {
                 continue;
+            }
+            // a wallet whose buys failed holds nothing: its later sells are dropped in any slot
+            if lim.is_some() && !t.is_buy && dropped.contains(t.wallet.as_str()) && !holders.contains(t.wallet.as_str()) {
+                continue;
+            }
+            if lim.is_some() && t.is_buy && t.slot > entry_slot + lim.unwrap().0.slots && !holders.contains(t.wallet.as_str()) {
+                holders.insert(t.wallet.as_str());
+                dropped.remove(t.wallet.as_str());
+            }
+            if let Some((lm, salt)) = lim.filter(|(lm, _)| t.slot <= entry_slot + lm.slots) {
+                if failed_sigs.contains(t.sig.as_str()) {
+                    continue;
+                }
+                if tx_start.as_ref().map_or(true, |(s, ..)| *s != t.sig.as_str()) {
+                    tx_start = Some((t.sig.as_str(), c, flow, Vec::new()));
+                }
+                if t.is_buy {
+                    let mut probe = c;
+                    let got = probe.buy(t.sol as f64);
+                    if got > 0.0 && t.tokens as f64 / got > 1.0 + lm.draw(t, salt) {
+                        // the whole transaction fails: roll back its earlier trades, drop its wallets
+                        let (_, c0, f0, ws) = tx_start.take().unwrap();
+                        c = c0;
+                        flow = f0;
+                        failed_sigs.insert(t.sig.as_str());
+                        let tx_buys: Vec<&&Trade> = trades.iter().filter(|x| x.sig == t.sig && x.is_buy).collect();
+                        failed += tx_buys.len() as f64;
+                        failed_sol += tx_buys.iter().map(|x| x.sol as f64 / 1e9).sum::<f64>();
+                        for x in tx_buys {
+                            if !holders.contains(x.wallet.as_str()) || ws.contains(&x.wallet.as_str()) {
+                                dropped.insert(x.wallet.as_str());
+                            }
+                        }
+                        for w in ws {
+                            holders.remove(w);
+                        }
+                        continue;
+                    }
+                    if !holders.contains(t.wallet.as_str()) {
+                        holders.insert(t.wallet.as_str());
+                        if let Some((.., ws)) = tx_start.as_mut() {
+                            ws.push(t.wallet.as_str());
+                        }
+                    }
+                    dropped.remove(t.wallet.as_str());
+                } else if dropped.contains(t.wallet.as_str()) && !holders.contains(t.wallet.as_str()) {
+                    // its buy failed: it has nothing to sell
+                    continue;
+                }
             }
             let v0 = c.vsol;
             if t.is_buy {
@@ -238,6 +358,8 @@ pub fn simulate_at_until(tape: &[Trade], insert: usize, entry_slot: u64, observe
                     sol_before,
                     flow,
                     be_flow,
+                    failed,
+                    failed_sol,
                 });
             }
         }
@@ -293,7 +415,7 @@ mod tests {
     const F: f64 = 0.0125;
 
     fn costs(c: f64) -> Costs {
-        Costs { pump_fee: F, sell_fee: F, entry_tx: c, exit_tx: 0.0 }
+        Costs { pump_fee: F, sell_fee: F, entry_tx: c, exit_tx: 0.0, limits: None }
     }
 
     /// Curve with `x` virtual SOL (in SOL).
@@ -457,7 +579,7 @@ mod tests {
         let mut c = curve_at(30.0);
         let tape = vec![trade(100, 0, &mut c, true, 1.0), trade(100, 1, &mut c, true, 1.0), trade(102, 0, &mut c, true, 2.0)];
         let run = |b: f64, s: f64| simulate_at_until(&tape, 2, 100, 103, 1.0, Rule::Time { hold: 1 },
-            Costs { pump_fee: b, sell_fee: s, entry_tx: 0.0, exit_tx: 0.0 }, &|_| false).unwrap();
+            Costs { pump_fee: b, sell_fee: s, entry_tx: 0.0, exit_tx: 0.0, limits: None }, &|_| false).unwrap();
         let same = run(0.0125, 0.0125);
         let high_buy = run(0.0225, 0.0125);
         let high_both = run(0.0225, 0.0225);
@@ -506,4 +628,57 @@ mod tests {
         assert_eq!(tape_horizon(&tape, 100, 50, true), 150);
         assert_eq!(tape_horizon(&tape, 100, 50, false), 106);
     }
+    /// Tape: t1 at slot 10, then (after our insert point) a buy of 2 SOL by wallet "b" in slot 10, its sell in slot 11,
+    /// and an unrelated buy of 1 SOL by "c" in slot 11.
+    fn limit_tape() -> Vec<Trade> {
+        let mut c = curve_at(40.0);
+        let mut t1 = trade(10, 1, &mut c, true, 1.0);
+        t1.wallet = "a".into();
+        let mut b = trade(10, 2, &mut c, true, 2.0);
+        b.wallet = "b".into();
+        let tok = b.tokens as f64;
+        let mut bs = trade(11, 1, &mut c, false, tok);
+        bs.wallet = "b".into();
+        let mut cc = trade(11, 2, &mut c, true, 1.0);
+        cc.wallet = "c".into();
+        vec![t1, b, bs, cc]
+    }
+
+    fn with_limits(tol: &'static [f64]) -> Costs {
+        Costs { limits: Some(LimitModel { tolerance: tol, draws: 5, slots: 1 }), ..costs(0.0) }
+    }
+
+    #[test]
+    fn others_limits_wide_change_nothing() {
+        let tape = limit_tape();
+        let a = simulate_at_until(&tape, 1, 10, 12, 3.0, Rule::Time { hold: 1 }, costs(0.0), &|_| false).unwrap();
+        let b = simulate_at_until(&tape, 1, 10, 12, 3.0, Rule::Time { hold: 1 }, with_limits(&[1e9]), &|_| false).unwrap();
+        assert!((a.pnl - b.pnl).abs() < 1e-9 && b.failed == 0.0);
+    }
+
+    #[test]
+    fn others_limits_tight_drop_the_buy_and_its_sell() {
+        let tape = limit_tape();
+        let r = simulate_at_until(&tape, 1, 10, 12, 3.0, Rule::Time { hold: 1 }, with_limits(&[0.01]), &|_| false).unwrap();
+        // our 3 SOL buy worsens every later fill by far more than 1%: both other buys fail, b's sell is dropped
+        assert_eq!(r.failed, 2.0);
+        assert!((r.failed_sol - 3.0).abs() < 1e-6);
+        assert!(r.flow.abs() < 1e-9, "nothing else moved the curve: flow={}", r.flow);
+        let wide = simulate_at_until(&tape, 1, 10, 12, 3.0, Rule::Time { hold: 1 }, costs(0.0), &|_| false).unwrap();
+        assert!(r.pnl < wide.pnl);
+        // our slot only: c's buy in the next slot was built after ours and passes; b's sell is still dropped
+        let own = Costs { limits: Some(LimitModel { tolerance: &[0.01], draws: 5, slots: 0 }), ..costs(0.0) };
+        let r0 = simulate_at_until(&tape, 1, 10, 12, 3.0, Rule::Time { hold: 1 }, own, &|_| false).unwrap();
+        assert_eq!(r0.failed, 1.0);
+        assert!((r0.flow - 1.0).abs() < 1e-6, "only c's 1 SOL arrives: flow={}", r0.flow);
+    }
+
+    #[test]
+    fn others_limits_ignore_a_tiny_entry() {
+        // 0.0001 SOL shifts the price by ~0.0005%: a 1% tolerance never trips
+        let tape = limit_tape();
+        let r = simulate_at_until(&tape, 1, 10, 12, 0.0001, Rule::Time { hold: 1 }, with_limits(&[0.01]), &|_| false).unwrap();
+        assert_eq!(r.failed, 0.0);
+    }
+
 }

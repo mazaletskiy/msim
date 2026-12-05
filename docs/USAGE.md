@@ -67,6 +67,7 @@ buys are one multi-wallet transaction, k2 does not exist and the signal branch e
 | `--fail-sigs file` | scenario | only the listed buys fail: a text file, one transaction signature per line |
 | `--entry-fee`, `--entry-tx-fee` | 0.0006, 0.0001 | entry and network fee, SOL |
 | `--create-slot-fee` | 0 (from tape) | fee on our creation-slot buy; `0.0225` = Block0 fee in force since 2026-12-04 |
+| `--other-limits file`, `--limit-draws N`, `--limit-slots N` | off, 20, 0 | others' price limits: other buys sent before ours landed fail if our buy worsened their fill beyond their tolerance (distribution of real limits, `msim/configs/buy_limit_tolerance.txt`); mean over N draws; `--limit-slots 1` also applies them to the next slot (strict scenario). Section 7 |
 | `--realization`, `--realization-per-sol` | 0.012, 0.018 | simulation haircut: 0.012 + 0.018 × S. Calibrated on 1–5 SOL entries; for small entries (≤ 0.1 SOL) use `--realization 0`, see section 6 |
 | `--sample control` or `all` | control | `all` adds G2 tokens — biased upwards, do not use for the policy |
 | `--out file.jsonl` | — | one line per launch with the `grid` of results (section 5) |
@@ -250,8 +251,51 @@ At 0.05 SOL the "loss" is the subtracted margin, not the market. At 3 SOL the co
 **What to do.**
 
 - Small entries (≤ 0.1 SOL): `--realization 0` (keep `--realization-per-sol 0.018`; at 0.05 SOL it adds 0.0009).
-- Large entries (≥ 1 SOL): keep the defaults. Others' price limits are still not modelled: at 3 SOL the real result is
-  30–45% below the replay.
+- Large entries (≥ 1 SOL): keep the defaults and add `--other-limits` (section 7): at 3 SOL others' price limits cut
+  the live result by 55–70%.
 - Comparing sizes in one run (`--sizes 0.05,3`) applies one haircut formula to both; read the small size from a separate
   run with `--realization 0`, or add 0.012 back per trade.
+
+## 7. Others' price limits
+
+**What is modelled.** Every Pump.fun buy carries a price limit: `buy` / `buy_v3` — exactly N tokens for at most X SOL;
+`buy_exact_sol_in` and its new version — X SOL for at least N tokens (often N = 1, no limit). Our buy raises the price
+for the trades after it. Other buys **in our slot** were sent before ours landed: their limit counts from the price
+without us, so some of them fail. Buys in later slots were built after our buy landed and count their limit from the
+price that already includes it; our buy cannot trip them (they may still buy less — behaviour, not modelled).
+
+**How.** The downloaded tapes carry the trades, not the instruction data, so each other buy draws its tolerance
+s = how much worse a fill it accepts than the one it got on chain (`max_sol_cost / cost − 1`, or `tokens / min_tokens − 1`)
+from the empirical distribution in `msim/configs/buy_limit_tolerance.txt`: 2,932 real other buys in the slot of our
+entry (policy entries, November and 28.11–03.12), median 0.086, 10% ≤ 0.02, 20% > 2.4. The buy fails if tokens on
+chain / tokens now > 1 + s. A failed buy fails its whole transaction (the other buys of that signature too), does not
+move the curve, and the later sells of a wallet whose buys all failed are dropped (it holds nothing). The draw is
+deterministic per trade; the result is the mean over `--limit-draws` (20). The `P|…` and `k2t|…` records get `failed`
+(buys that failed, mean per draw) and `failed_sol`.
+
+```bash
+msim --mode relive --config configs/policy_example.conf --other-limits msim/configs/buy_limit_tolerance.txt \
+  --live-file ../data/g2/live/live_<ts>.jsonl --minutes 30 --sizes 0.05,3
+```
+
+Paths are from the repository root, like `--watchlist`. No network: the tapes already downloaded are enough.
+
+**Check.** At 0.05 SOL about 1% of others' buy SOL in our slot fails; at 3 SOL about 47–49% (the archive measurement with
+each buy's own limit gave about a third; a group transaction fails whole, which adds to it).
+
+**The case (live runs 05.12, policy with Ф8, k2, `time:1`, relive on the downloaded tapes).**
+
+| Run | Entry | All other buys go through | With others' limits | Change |
+|---|---|---:|---:|---:|
+| 19:01–19:49 MSK, 54 trades | 3 SOL | +0.350 per trade | +0.136 per trade | −61% |
+| 21:23–21:52 MSK, 44 trades, bot costs | 3 SOL | +0.509 per trade | +0.222 per trade | −56% |
+| 21:23–21:52 MSK, 44 trades, bot costs, no haircut | 0.05 SOL | +396 mSOL | +389 mSOL | −2% |
+| 19:01–19:49 MSK without Ф8, 75 trades | 3 SOL | +0.221 per trade | +0.049 per trade | −78% |
+
+With `--limit-slots 1` (next-slot buys fail too, an upper bound): +0.097 and +0.185 per trade at 3 SOL.
+
+At 0.05 SOL the conclusion does not change. At 3 SOL the policy stays profitable, but much of the replayed inflow is
+others' buys that our buy itself would knock out: the larger the entry, the more of its own inflow it removes. This is
+an argument against entries above 3 SOL and for checking 1–1.5 SOL on the same tapes. Archive backtest numbers in
+section 4 are without limits.
 

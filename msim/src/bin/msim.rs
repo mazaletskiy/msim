@@ -55,7 +55,7 @@ use msim::io::read_jsonl;
 use std::collections::BTreeMap as _Bt;
 use msim::pump::{create_event_full, dev_buy_sol, trade_from_event, Trade, CREATE_EVENT, MINT_AUTHORITY, TRADE_EVENT_DISC};
 use msim::rpc::Rpc;
-use msim::sim::{simulate_at_until, Costs, Rule};
+use msim::sim::{simulate_at_until, Costs, LimitModel, Rule};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -93,6 +93,8 @@ struct Cfg {
     live_file: Option<String>,
     /// policy: signatures of other buys in the slot of tx_k that would fail because of our buy (by their price limit; a file, one per line)
     fail_sigs: HashSet<String>,
+    /// others' price limits: tolerance distribution of real buys (--other-limits file) and number of draws (--limit-draws)
+    limits: Option<LimitModel>,
     feed_deltas: Vec<i64>,
     watchlist: String,
     summary_out: Option<String>,
@@ -206,6 +208,14 @@ fn parse_cfg_from(mut args: Vec<String>) -> Cfg {
             let path = if Path::new(&p).is_absolute() { PathBuf::from(&p) } else { root().join(&p) };
             std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("--fail-sigs {}: {e}", path.display())).lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
         }).unwrap_or_default(),
+        limits: get("--other-limits").map(|p| {
+            let path = if Path::new(&p).is_absolute() { PathBuf::from(&p) } else { root().join(&p) };
+            let txt = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("--other-limits {}: {e}", path.display()));
+            let mut v: Vec<f64> = txt.lines().map(|l| l.split('#').next().unwrap_or("").trim()).filter(|l| !l.is_empty()).map(|l| l.parse().unwrap_or_else(|_| panic!("--other-limits: not a number: {l}"))).collect();
+            assert!(!v.is_empty(), "--other-limits {}: empty", path.display());
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            LimitModel { tolerance: Box::leak(v.into_boxed_slice()), draws: get("--limit-draws").and_then(|x| x.parse().ok()).unwrap_or(20), slots: get("--limit-slots").and_then(|x| x.parse().ok()).unwrap_or(0) }
+        }),
         deltas: list("--deltas", "1,3,10,20,40,60,100,150,300").into_iter().map(|x| x as i64).collect(),
         feed_deltas: list("--feed-deltas", "1,20,40,100").into_iter().map(|x| x as i64).collect(),
         watchlist: get("--watchlist").unwrap_or_else(|| "data/g2/watchlist.csv".into()),
@@ -241,7 +251,7 @@ fn parse_cfg_from(mut args: Vec<String>) -> Cfg {
 }
 
 fn costs(cfg: &Cfg, fee: (f64, f64)) -> Costs {
-    Costs { pump_fee: fee.0, sell_fee: fee.1, entry_tx: cfg.entry_fee + cfg.entry_tx_fee, exit_tx: 0.000105 }
+    Costs { pump_fee: fee.0, sell_fee: fee.1, entry_tx: cfg.entry_fee + cfg.entry_tx_fee, exit_tx: 0.000105, limits: cfg.limits }
 }
 
 /// Pump.fun + creator fee from the tape, (buy, sell), at least 1.25% each. Buy: the highest fee of the tape's buys
@@ -766,14 +776,14 @@ fn evaluate_h(trades: &[Trade], base: usize, create_slot: u64, create_idx: Optio
                             let drop = |t: &Trade| t.is_buy && t.slot == tk.slot && t.index > tk.index && (cfg.drop_same_slot_buys || cfg.fail_sigs.contains(&t.sig));
                             if let Some(res) = simulate_at_until(trades, ins, tk.slot, horizon, *size, *rule, costs(cfg, fee), &drop) {
                                 grid.insert(format!("P|{size}|{ename}"), json!({"net": res.pnl - cfg.realization - cfg.realization_per_sol * size, "k": k, "ahead_sol": ahead, "t2_didx": t2_didx,
-                                    "flow": res.flow, "be_flow": res.be_flow}));
+                                    "flow": res.flow, "be_flow": res.be_flow, "failed": res.failed, "failed_sol": res.failed_sol}));
                             }
                         }
                         if base + 2 <= trades.len() && trades[base + 1].slot <= c_slot + cfg.slot_window && !splits_tx(trades, base + 2) {
                             let tk = &trades[base + 1];
                             let drop = |t: &Trade| t.is_buy && t.slot == tk.slot && t.index > tk.index && (cfg.drop_same_slot_buys || cfg.fail_sigs.contains(&t.sig));
                             if let Some(res) = simulate_at_until(trades, base + 2, tk.slot, horizon, *size, *rule, costs(cfg, fee), &drop) {
-                                grid.insert(format!("k2t|{size}|{ename}"), json!({"net": res.pnl - cfg.realization - cfg.realization_per_sol * size, "k": 2, "t2_didx": t2_didx, "flow": res.flow, "be_flow": res.be_flow}));
+                                grid.insert(format!("k2t|{size}|{ename}"), json!({"net": res.pnl - cfg.realization - cfg.realization_per_sol * size, "k": 2, "t2_didx": t2_didx, "flow": res.flow, "be_flow": res.be_flow, "failed": res.failed, "failed_sol": res.failed_sol}));
                             }
                         }
                     }
