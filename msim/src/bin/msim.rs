@@ -140,6 +140,7 @@ fn parse_rule(s: &str) -> Option<(String, Rule)> {
         "time" => Rule::Time { hold: *a.first()? as u64 },
         "ladder" if a.len() == 6 => Rule::Ladder { wait: a[0] as u64, frac: a[1], pullback: a[2], gap: a[3] as u64, stop: a[4], deadline: a[5] as u64 },
         "trail" if a.len() == 3 => Rule::Trail { wait: a[0] as u64, trail: a[1], deadline: a[2] as u64 },
+        "g2" if a.len() == 8 || a.len() == 9 => Rule::G2 { tp: a[0], tp_frac: a[1], tp_wait: a[2] as u64, hold: a[3] as u64, frac: a[4], gap: a[5] as u64, pullback: a[6], deadline: a[7] as u64, rest: a.get(8).copied().unwrap_or(0.0) },
         _ => return None,
     };
     Some((s.trim().to_string(), rule))
@@ -1635,7 +1636,7 @@ fn feed(rec: &Value, sel: &[&Value], cfg: &Cfg, pace: f64) {
 
 /// How many slots after creation until the result can be computed: the longest exit + a margin for tape confirmation (live).
 fn close_after(cfg: &Cfg) -> u64 {
-    let h = cfg.exits.iter().map(|(_, r)| match r { Rule::Time { hold } | Rule::TimeAt { hold, .. } => *hold, Rule::Ladder { deadline, .. } => *deadline, Rule::Trail { deadline, .. } => *deadline }).max().unwrap_or(3);
+    let h = cfg.exits.iter().map(|(_, r)| match r { Rule::Time { hold } | Rule::TimeAt { hold, .. } => *hold, Rule::Ladder { deadline, .. } => *deadline, Rule::Trail { deadline, .. } => *deadline, Rule::G2 { deadline, .. } => *deadline }).max().unwrap_or(3);
     (h + 6).min(cfg.tape_slots + 8)
 }
 

@@ -46,6 +46,12 @@ pub enum Rule {
     Ladder { wait: u64, frac: f64, pullback: f64, gap: u64, stop: f64, deadline: u64 },
     /// Everything on a `trail` pullback from the peak after `wait` slots, or at `deadline`.
     Trail { wait: u64, trail: f64, deadline: u64 },
+    /// G2's exit as seen on its 2,280 archive rounds (docs/USAGE.md, section 8). Take-profit: once, within the first
+    /// `tp_wait` slots, sell `tp_frac` when price is `tp` above entry. From slot `hold` on: sell `frac` of the rest
+    /// when price is `pullback` below the peak, at most once per `gap` slots (`frac` = 1: everything at `hold`).
+    /// Everything when at most `rest` of the bought tokens is left, and at `deadline`. A negative `pullback` makes the
+    /// ladder purely time-based (a step every `gap` slots from `hold` on).
+    G2 { tp: f64, tp_frac: f64, tp_wait: u64, hold: u64, frac: f64, gap: u64, pullback: f64, deadline: u64, rest: f64 },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -228,6 +234,7 @@ fn replay(tape: &[Trade], insert: usize, entry_slot: u64, observed_through: u64,
     let (mut failed, mut failed_sol) = (0.0f64, 0.0f64);
     // start of the current transaction: curve and flow to roll back to if one of its buys fails
     let mut tx_start: Option<(&str, Curve, f64, Vec<&str>)> = None;
+    let mut tp_done = false;
     loop {
         // trades of the current slot
         let mut in_slot = 0u64;
@@ -335,6 +342,16 @@ fn replay(tape: &[Trade], insert: usize, entry_slot: u64, observed_through: u64,
             Rule::Trail { wait, trail, deadline } => {
                 if age >= deadline || (age >= wait && p < peak * (1.0 - trail)) {
                     sell_frac = 1.0;
+                }
+            }
+            Rule::G2 { tp, tp_frac, tp_wait, hold, frac, gap, pullback, deadline, rest } => {
+                if age >= deadline || (age >= hold && (frac >= 1.0 || held <= bought * rest)) {
+                    sell_frac = 1.0;
+                } else if !tp_done && age <= tp_wait && p >= entry_price * (1.0 + tp) {
+                    sell_frac = tp_frac;
+                    tp_done = true;
+                } else if age >= hold && cur_slot >= last_sell + gap && p < peak * (1.0 - pullback) {
+                    sell_frac = frac;
                 }
             }
         }
@@ -534,6 +551,33 @@ mod tests {
         assert_eq!(r.hold_slots, 1);
         assert!((r.flow - 1.5).abs() < 1e-6, "flow={}", r.flow);
         assert!(r.pnl > 0.0, "1.5 SOL inflow with F* < 1 must give a profit: {}", r.pnl);
+    }
+
+    #[test]
+    fn g2_exit_takes_profit_then_sells_at_hold() {
+        // entry 1 SOL first in slot 100; 3 SOL of others after us in the same slot lift the price well above +5%
+        let mut c = curve_at(30.0);
+        let tape = vec![
+            trade(100, 0, &mut c, true, 2.0),
+            trade(100, 1, &mut c, true, 3.0),
+            trade(105, 0, &mut c, true, 0.5),
+        ];
+        let tp = Rule::G2 { tp: 0.05, tp_frac: 0.3, tp_wait: 1, hold: 10, frac: 1.0, gap: 5, pullback: 0.0, deadline: 30, rest: 0.0 };
+        let r = simulate_at_until(&tape, 1, 100, 140, 1.0, tp, costs(0.0), &|_| false).unwrap();
+        assert_eq!(r.sells, 2, "30% at the end of slot 100, the rest at slot 110");
+        assert_eq!(r.exit_slot, 110);
+        // no take-profit when the price does not rise: one sell at `hold`
+        let mut c = curve_at(30.0);
+        let flat = vec![trade(100, 0, &mut c, true, 2.0), trade(103, 0, &mut c, true, 0.01)];
+        let r = simulate_at_until(&flat, 1, 100, 140, 1.0, tp, costs(0.0), &|_| false).unwrap();
+        assert_eq!((r.sells, r.exit_slot), (1, 110));
+        // ladder phase: a third of the rest on a pullback, at most once per `gap` slots, everything at the deadline
+        let mut c = curve_at(30.0);
+        let lad = vec![trade(100, 0, &mut c, true, 2.0), trade(100, 1, &mut c, true, 3.0), trade(111, 0, &mut c, false, 6e13)];
+        let lr = Rule::G2 { tp: 0.05, tp_frac: 0.3, tp_wait: 1, hold: 10, frac: 1.0 / 3.0, gap: 5, pullback: 0.03, deadline: 30, rest: 0.0 };
+        let r = simulate_at_until(&lad, 1, 100, 140, 1.0, lr, costs(0.0), &|_| false).unwrap();
+        assert_eq!(r.exit_slot, 130);
+        assert!(r.sells >= 3, "take-profit, pullback sells every 5 slots after slot 111, deadline: {}", r.sells);
     }
 
     #[test]

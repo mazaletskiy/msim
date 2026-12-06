@@ -273,6 +273,7 @@ commands). `configs/all_candidates.conf` is the working policy configuration:
 | `time:N@P` | sell in slot `entry + N` after P other trades of the token (or at the slot end if fewer) |
 | `ladder:wait,frac,pullback,gap,stop,deadline` | after `wait` slots sell `frac` of the rest on a `pullback` from the peak, at most every `gap` slots; all on a `stop` drawdown below entry or at `deadline` |
 | `trail:wait,trail,deadline` | everything on a `trail` pullback from the peak after `wait` slots, or at `deadline` |
+| `g2:tp,tp_frac,tp_wait,hold,frac,gap,pullback,deadline[,rest]` | once within `tp_wait` slots sell `tp_frac` at `tp` above entry; from `hold` sell `frac` of the rest on a `pullback` from the peak at most every `gap` slots (`frac` = 1: everything at `hold`; negative `pullback`: a step every `gap` slots by time); everything when ≤ `rest` of the bought tokens is left or at `deadline`. Sub-strategy hold k2/k3: timer `g2:0.05,0.3,1,10,1,8,0,185`, ladder `g2:0.05,0.3,1,10,0.3,8,-1,185,0.15` |
 
 ### 4.4 Output records (`--out`)
 
